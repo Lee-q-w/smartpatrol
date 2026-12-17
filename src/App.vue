@@ -76,7 +76,7 @@
       </header>
       <div class="screen-map">
         <ParkMap
-          :scene="currentScene" :night="true" :agv="devices.agv" :agv2="devices.agv2" :drone="devices.drone"
+          :scene="patrolSceneView" :night="true" :agv="devices.agv" :agv2="devices.agv2" :drone="devices.drone"
           :route-progress="routeShown" :route="plannedRoutes.length ? null : plannedRoute" :routes="plannedRoutes" :anomalies="anomalies"
           :show-anomalies="anomalies.length > 0" :drone-target="droneTarget"
           :base-width="1400" @anomaly-click="openEvidence" />
@@ -98,7 +98,7 @@
     </div>
 
     <!-- 视图：AI 识别中心 -->
-    <AICenter v-if="view === 'ai'" :scene="currentScene" @fill-anomaly="onFillAnomaly" />
+    <AICenter v-if="view === 'ai'" :scene="patrolSceneView" @fill-anomaly="onFillAnomaly" />
 
     <!-- 视图：地图工作台 -->
     <MapWorkbench v-if="view === 'workbench'" @saved="onSceneSaved" />
@@ -108,7 +108,7 @@
       <!-- 左：地图 -->
       <section class="map-panel">
         <ParkMap
-          :scene="currentScene"
+          :scene="patrolSceneView"
           :night="theme === 'dark'"
           :agv="devices.agv"
           :agv2="devices.agv2"
@@ -336,7 +336,7 @@ import { PATROL_MODES } from './parkData.js'
 import { archiveRound, computeHotspots, seedDemoHistoryIfEmpty, historyRecords } from './composables/useHotspots'
 import { DRONE_FRAME } from './parkData.js'
 const DRONE_FRAME_REF = DRONE_FRAME.ref   // 无人机俯拍复核帧（省赛实录，仅园区）
-import { allScenes, anomalyMeta, buildMission, anomaliesByZone } from './scenes/index.js'
+import { allScenes, anomalyMeta, buildMission, anomaliesByZone, weatherScene } from './scenes/index.js'
 import { PARK_SCENE } from './scenes/park.js'
 
 const {
@@ -398,6 +398,12 @@ const WEATHER_MODES = {
   storm: { label: '大雨', icon: '🌧', hint: '大雨：无人机复核暂停；判积水内涝、通道占用、排水口堵塞，不判缺水与烟头' },
 }
 const weatherHint = computed(() => WEATHER_MODES[weather.value]?.hint ?? '')
+// 天气生效场景：地图图例/识别中心的判定口径随天气启停（发现与报告在适配器内走同一套规则）
+const patrolSceneView = computed(() => weatherScene(currentScene.value, weather.value))
+// 作业环境实时同步到仿真适配器（切天气/重建适配器后口径立即生效；回放/真机不受影响）
+watch([weather, adapter], () => {
+  if (mode.value === DataSourceMode.SIM) dispatch('set-weather', { weather: weather.value })
+})
 const eviDialogRef = ref(null)
 const activeAnomaly = ref(null)
 
@@ -792,6 +798,7 @@ function startPatrol() {
   if (!missionIdle.value) return
   dispatch('patrol', {
     zoneIds: zoneIds.value, mode: patrolMode.value,
+    weather: weather.value,
     fleet: fleetMode.value && !isReplay.value && !isReal.value ? 2 : 1,
     // 热点优先：把历史高频点位（映射为设备 id）传给适配器，定点详查会先查热点
     hotspots: hotspotFirst.value ? hotspotIds.value : undefined,

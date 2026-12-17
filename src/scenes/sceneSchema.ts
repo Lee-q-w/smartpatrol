@@ -84,6 +84,10 @@ export interface Scene {
   deviceKinds?: DeviceKind[]
   anomalies?: SceneAnomaly[]
   findings?: SceneFinding[]
+  /** 雨天专用真值：按天气档位注入（clear 档不注入），由 weatherScene 生效 */
+  rainAnomalies?: { rain?: SceneAnomaly[]; storm?: SceneAnomaly[] }
+  /** 雨天专用证据包：与 rainAnomalies 同档对应 */
+  rainFindings?: { rain?: SceneFinding[]; storm?: SceneFinding[] }
 }
 
 export interface ZonePoint {
@@ -119,6 +123,7 @@ export const ANOMALY_TYPE_META: Record<string, AnomalyTypeMeta> = {
   blocked: { label: '通道占用', color: '#e74c3c', icon: '🚧' },
   goods: { label: '货物堆放违规', color: '#f39c12', icon: '📦' },
   waterlogging: { label: '积水内涝', color: '#2980b9', icon: '🌊' },
+  drainBlocked: { label: '排水口堵塞', color: '#6c3483', icon: '🚰' },
 }
 
 // ---------- 默认设备类型（场景可用 deviceKinds 自定义） ----------
@@ -130,6 +135,8 @@ export const DEFAULT_DEVICE_KINDS: DeviceKind[] = [
   { id: 'hydrant', name: '消防栓', color: '#c0392b', shape: 'circle', check: '消防设施' },
   { id: 'exit', name: '安全出口', color: '#e6a23c', shape: 'circle', check: '通道占用' },
   { id: 'camera', name: '摄像头', color: '#155eab', shape: 'circle', check: '画面巡检' },
+  { id: 'drain', name: '排水口', color: '#5d6d7e', shape: 'circle', check: '排水口' },
+  { id: 'canopy', name: '雨棚连廊', color: '#7f8c8d', shape: 'bar', check: '烟头（遮蔽处）' },
 ]
 
 /** 查场景设备类型定义（场景优先，回退全局默认） */
@@ -194,6 +201,41 @@ export function anomaliesByZone(scene: Scene | null | undefined): Record<string,
 /** 按类型找真值异常下标 */
 export function findAnomalyIndexByType(scene: Scene | null | undefined, type: string): number {
   return (scene?.anomalies ?? []).findIndex((a) => a.type === type)
+}
+
+/**
+ * 作业环境下的「生效场景」：真值与判定口径按天气启停/注入，发现/图例/报告共享同一视图。
+ *  - clear：原样返回（不复制）
+ *  - rain（小雨）：停判植被缺水；烟头仅限雨棚连廊等遮蔽处（canopy 设备）；注入 rain 档雨天真值
+ *  - storm（大雨）：停判烟头与植被缺水；注入 storm 档雨天真值
+ */
+export function weatherScene(scene: Scene | null | undefined, weather: string): Scene | null | undefined {
+  if (!scene) return scene
+  if (weather !== 'rain' && weather !== 'storm') return scene
+  const mode = weather as 'rain' | 'storm'
+  const sheltered = new Set((scene.devices ?? []).filter(d => d.kind === 'canopy').map(d => d.id))
+  const stopTypes = mode === 'storm' ? ['dry', 'cigarette'] : ['dry']
+  const keep = (a: SceneAnomaly) => {
+    if (stopTypes.includes(a.type)) return false
+    // 小雨：烟头仅限遮蔽处真值（露天点位停判）
+    if (mode === 'rain' && a.type === 'cigarette') return sheltered.has(a.near ?? '')
+    return true
+  }
+  const injected = scene.rainAnomalies?.[mode] ?? []
+  const anomalies = (scene.anomalies ?? []).filter(keep).concat(injected.map(a => ({ ...a })))
+  const usedTypes = new Set(anomalies.map(a => a.type))
+  // 场景 anomalyTypes 条目可能只写 label 不写 type（全局元数据的形态）：按 label 反查归一化后再过滤
+  const label2type: Record<string, string> = {}
+  for (const [k, v] of Object.entries(ANOMALY_TYPE_META)) label2type[v.label] = k
+  const normTypes = (scene.anomalyTypes ?? []).map(t => ({ ...t, type: t.type ?? label2type[t.label] ?? '' }))
+  const baseTypes = normTypes.filter(t => !t.type || usedTypes.has(t.type))
+  const extraTypes = [...usedTypes]
+    .filter(t => !baseTypes.some(x => x.type === t))
+    .map(t => ANOMALY_TYPE_META[t])
+    .filter((x): x is AnomalyTypeMeta => !!x)
+  const findings = (scene.findings ?? []).filter(f => usedTypes.has(f.type))
+    .concat((scene.rainFindings?.[mode] ?? []).map(f => ({ ...f })))
+  return { ...scene, anomalies, findings, anomalyTypes: [...baseTypes, ...extraTypes] }
 }
 
 /** 场景基础校验（返回错误列表，空数组=通过） */

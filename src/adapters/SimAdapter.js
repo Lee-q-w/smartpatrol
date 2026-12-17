@@ -18,7 +18,7 @@
 import { CommandType, EventType } from '../core/protocol'
 import { PARK_SCENE } from '../scenes/park.js'
 import {
-  buildMission, getPointAnomalyMap, anomaliesByZone, findAnomalyIndexByType,
+  buildMission, getPointAnomalyMap, anomaliesByZone, findAnomalyIndexByType, weatherScene,
 } from '../scenes/sceneSchema'
 
 // 工单流转文案（未处理→处理中→已处理，可退回/重开）
@@ -37,7 +37,14 @@ export class SimAdapter {
     this.tickHandle = null
     this._missionToken = 0                   // 任务令牌：新任务/停止时递增，作废旧执行链
     this._recheckBusy = false                // 无人机是否正在执行复核
+    this._weather = 'clear'                   // 作业环境（由 UI 随巡逻指令/切换同步）
+    this._ws = null                           // 天气生效场景（rain/storm 时为 weatherScene 副本）
     this._initEntities()
+  }
+
+  /** 天气生效视图：发现/图例/报告共用，保证「判定项启停」处处一致 */
+  get _view() {
+    return this._ws && this._ws.id === this.scene?.id ? this._ws : this.scene
   }
 
   _initEntities() {
@@ -97,9 +104,24 @@ export class SimAdapter {
       case CommandType.RETURN_DOCK: return this._returnDock(cmd)
       case CommandType.GOTO: return this._goto(cmd)
       case CommandType.REPORT: return this._report(cmd)
+      case 'set-weather': return this._setWeather(cmd)
       case 'inject-anomaly': return this._injectAnomaly(cmd)
       default: this._emit(EventType.COMMAND_LOG, { text: `未知命令 ${cmd.type}` })
     }
+  }
+
+  // 作业环境切换：真值口径与证据随天气启停/注入，写入命令流可追溯
+  _setWeather(cmd) {
+    const w = ['clear', 'rain', 'storm'].includes(cmd.args?.weather) ? cmd.args.weather : 'clear'
+    if (w === this._weather) return
+    this._weather = w
+    this._ws = w === 'clear' ? null : weatherScene(this.scene, w)
+    const text = w === 'storm'
+      ? '🌧 已切到大雨：烟头与植被缺水停判，改判积水内涝/排水口堵塞/通道占用，无人机复核暂停'
+      : w === 'rain'
+        ? '🌦 已切到小雨：植被缺水停判，烟头仅查雨棚连廊等遮蔽处，绿地积水按积水内涝判'
+        : '☀ 已切到晴天：全类型判定'
+    this._emit(EventType.COMMAND_LOG, { text })
   }
 
   // 异常工单流转：未处理 pending → 处理中 processing → 已处理 resolved（可退回/重开）
@@ -146,7 +168,7 @@ export class SimAdapter {
 
   // 报告 = 场景演示证据包 + 注入的真图异常（去重按 type）
   _findingsWithInjected() {
-    const base = (this.scene.findings ?? []).filter(f => !this.anomalies.some(a => a.source === 'ai' && a.type === f.type))
+    const base = (this._view.findings ?? []).filter(f => !this.anomalies.some(a => a.source === 'ai' && a.type === f.type))
     const injected = this.anomalies
       .filter(a => a.source === 'ai')
       .map(a => ({
@@ -168,6 +190,9 @@ export class SimAdapter {
     const mode = ['quick', 'point', 'sweep'].includes(args.mode) ? args.mode : 'quick'
     // 双车协同：分区 ≥2 且显式要求 2 台车时，按分区交替分配给两车，并行执行
     const fleet = args.fleet === 2 && zoneIds.length >= 2 ? 2 : 1
+    // 作业环境：真值口径随天气启停/注入（详见 weatherScene）
+    if (['clear', 'rain', 'storm'].includes(args.weather)) this._weather = args.weather
+    this._ws = this._weather === 'clear' ? null : weatherScene(this.scene, this._weather)
 
     this._cancelMission()
     this.anomalies = []               // 多轮巡逻：清空上一轮异常（UI 侧由 phase=patrol 同步重置）
@@ -287,8 +312,8 @@ export class SimAdapter {
     this._progressMap = this._progressMap ?? new Map()
     this._doneSet = this._doneSet ?? new Set()
 
-    // 有真值异常的分区 → 在该分区的局部进度上均匀布点发现（只看本车负责的分区）
-    const byZone = anomaliesByZone(this.scene)
+    // 有真值异常的分区 → 在该分区的局部进度上均匀布点发现（只看本车负责的分区；真值按天气口径生效）
+    const byZone = anomaliesByZone(this._view)
     const zonePlans = (m.zoneRanges ?? [])
       .map(r => ({ range: r, indices: byZone[r.zoneId] ?? [] }))
       .filter(p => p.indices.length)
@@ -414,11 +439,11 @@ export class SimAdapter {
     this._carDone(agv, token)
   }
 
-  // 停靠点检查：命中真实异常真值则发现，否则报告正常
+  // 停靠点检查：命中真实异常真值则发现，否则报告正常（真值按天气口径生效）
   _checkAt(pt) {
-    const type = getPointAnomalyMap(this.scene)[pt.placeId]
+    const type = getPointAnomalyMap(this._view)[pt.placeId]
     if (type) {
-      const idx = findAnomalyIndexByType(this.scene, type)
+      const idx = findAnomalyIndexByType(this._view, type)
       if (idx >= 0 && !this.anomalies.some(a => a.type === type)) {
         this._discover(idx)
         return
@@ -461,8 +486,15 @@ export class SimAdapter {
       // 巡逻途中手动"重点复查"已全部确认：直接出报告，并回收在外无人机
       this._emit(EventType.COMMAND_LOG, { text: '本轮异常均已复核确认，生成巡检报告' })
       this._emit(EventType.PHASE, { phase: 'report' })
-      this._emit(EventType.REPORT, { findings: this.scene.findings ?? [] })
+      this._emit(EventType.REPORT, { findings: this._view.findings ?? [] })
       this._recallDrone(token)
+    } else if (this._weather === 'storm') {
+      // 大雨：无人机停飞，异常保持「疑似」转人工确认（不呼叫无人机）
+      this._emit(EventType.COMMAND_LOG, {
+        text: `🌧 大雨无人机停飞：${unconfirmed.length} 处异常保持「疑似」，待人工确认后处置`,
+      })
+      this._emit(EventType.PHASE, { phase: 'report' })
+      this._emit(EventType.REPORT, { findings: this._view.findings ?? [] })
     } else {
       this._emit(EventType.COMMAND_LOG, { text: '本轮巡逻完成，呼叫无人机前来复查' })
       this._emit(EventType.PHASE, { phase: 'recheck' })
@@ -500,7 +532,7 @@ export class SimAdapter {
       if (!targets.length) {
         this._emit(EventType.PHASE, { phase: 'report' })
         this._emit(EventType.COMMAND_LOG, { text: '所有异常均已复核，生成巡检报告' })
-        this._emit(EventType.REPORT, { findings: this.scene.findings ?? [] })
+        this._emit(EventType.REPORT, { findings: this._view.findings ?? [] })
         await this._recallDrone(token)   // 无人机在外则回收
         return
       }
@@ -521,7 +553,7 @@ export class SimAdapter {
       if (!alive()) return
       this._emit(EventType.PHASE, { phase: 'report' })
       this._emit(EventType.COMMAND_LOG, { text: '复核完成，生成巡检报告' })
-      this._emit(EventType.REPORT, { findings: this.scene.findings ?? [] })
+      this._emit(EventType.REPORT, { findings: this._view.findings ?? [] })
       // 无人机返航降落
       await this._recallDrone(token)
     } finally {
@@ -531,6 +563,10 @@ export class SimAdapter {
 
   // ---- 重点复查（手动）：{anomalyId} 单点 或 {all:true} 全部待复核 ----
   async _recheck(cmd) {
+    if (this._weather === 'storm') {
+      this._emit(EventType.COMMAND_LOG, { text: '🌧 大雨无人机停飞，无法执行复核：请人工确认，或等雨停后再试' })
+      return
+    }
     if (this._recheckBusy) {
       this._emit(EventType.COMMAND_LOG, { text: '无人机正在执行复核任务，请稍候' })
       return
@@ -583,10 +619,10 @@ export class SimAdapter {
 
   // ---- 发现异常（初判）----
   _discover(ai, agv = null) {
-    const a = this.scene.anomalies?.[ai]
+    const a = this._view.anomalies?.[ai]
     if (!a) return
     // 证据：优先取场景演示证据包（type 关联），否则生成仿真推演证据
-    const f = (this.scene.findings ?? []).find(x => x.type === a.type)
+    const f = (this._view.findings ?? []).find(x => x.type === a.type)
     const nearLabel = f?.place ?? this.scene.devices.find(d => d.id === a.near)?.label ?? a.near
     const hasRect = !!a.w
     this.anomalies.push({
@@ -604,7 +640,7 @@ export class SimAdapter {
 
   _confirm(a) {
     a.stage = 'confirmed'
-    const f = (this.scene.findings ?? []).find(x => x.type === a.type)
+    const f = (this._view.findings ?? []).find(x => x.type === a.type)
     a.confidence = f?.conf ?? a.confidence
     this._emit(EventType.ANOMALY, { anomaly: a })
     this._emit(EventType.COMMAND_LOG, {

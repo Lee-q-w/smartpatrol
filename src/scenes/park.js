@@ -59,6 +59,9 @@ export const PARK_SCENE = {
     { id: 'lawn-ne', kind: 'lawn', x: 40.0, y: 10.0, label: '东北草坪' },
     { id: 'lawn-sw', kind: 'lawn', x: 10.0, y: 30.0, label: '西南草坪' },
     { id: 'lawn-se', kind: 'lawn', x: 37.0, y: 27.0, label: '东南草坪' },
+    // 雨天作业相关点位：雨棚连廊（烟头遮蔽处）与主干道旁排水口
+    { id: 'canopy-1', kind: 'canopy', x: 43.0, y: 16.8, label: '雨棚连廊' },
+    { id: 'drain-1', kind: 'drain', x: 24.0, y: 23.0, label: '主干道旁排水口' },
   ],
 
   // 巡逻路线（吸附后，源自 park.py patrol_route）
@@ -100,4 +103,30 @@ export const PARK_SCENE = {
       frameRef: './frames/litter.jpg', frameTitle: 'AGV 近景检查帧（bin-3）',
       frameDesc: '垃圾桶位旁地面散落橙、黄、绿多色小块，非单一件落物。' },
   ],
+
+  // 雨天作业真值与证据（weatherScene 按天气档注入；晴天不出现，避免无意义告警）
+  rainAnomalies: {
+    rain: [
+      { type: 'waterlogging', x: 7.02, y: 25.25, w: 5.54, h: 2.74, near: 'lawn-sw', label: '积水内涝' },
+    ],
+    storm: [
+      { type: 'waterlogging', x: 7.02, y: 25.25, w: 5.54, h: 2.74, near: 'lawn-sw', label: '积水内涝' },
+      { type: 'drainBlocked', x: 24.4, y: 23.5, near: 'drain-1', label: '排水口堵塞' },
+      { type: 'blocked', x: 32.9, y: 24.8, near: 'bin-4', label: '通道占用' },
+    ],
+  },
+  rainFindings: {
+    rain: [
+      { type: 'waterlogging', label: '积水内涝', place: 'lawn-sw 草坪', conf: 0.93, level: 'high',
+        evidence: '雨中巡查：草坪低洼处成片积水反光（绿地积水按积水内涝口径判定）' },
+    ],
+    storm: [
+      { type: 'waterlogging', label: '积水内涝', place: 'lawn-sw 草坪', conf: 0.93, level: 'high',
+        evidence: '暴雨持续：草坪低洼处大面积积水，边缘已漫至步道' },
+      { type: 'drainBlocked', label: '排水口堵塞', place: 'drain-1 主干道旁排水口', conf: 0.91, level: 'high',
+        evidence: '排水口篦子被落叶与杂物覆盖，周边积水扩散、排水不畅' },
+      { type: 'blocked', label: '通道占用', place: 'bin-4 桶旁通道', conf: 0.86, level: 'medium',
+        evidence: '暴雨大风将杂物刮至桶旁通道堆积，影响人车通行' },
+    ],
+  },
 }
