@@ -181,7 +181,12 @@ export class ReplayAdapter {
       this._execStep(REPLAY_SCRIPT[this.stepIdx], { instant: true })
       this.stepIdx++
     }
-    if (this.stepIdx >= REPLAY_SCRIPT.length) this.state = 'done'
+    if (this.stepIdx >= REPLAY_SCRIPT.length) {
+      this.state = 'done'
+    } else if (this.state !== 'playing') {
+      // 从「已播完」往回拖：转为暂停态，使「继续回放」从拖到的位置接着播
+      this.state = 'paused'
+    }
     this._emit('progress', { value: this.playT / DURATION })
     this._emitReplay()
     this._emit(EventType.COMMAND_LOG, { text: `⏩ 已跳转到 ${target.toFixed(1)}s（第 ${this.stepIdx}/${REPLAY_SCRIPT.length} 步）` })

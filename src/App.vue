@@ -208,8 +208,8 @@
               </el-button>
               <el-button size="large" :disabled="replayInfo.state === 'ready'" @click="stopReplay">⏹ 停止</el-button>
             </div>
-            <el-slider :model-value="replayT" :max="replayDuration" :step="0.1" :show-tooltip="false"
-              :disabled="replayInfo.state === 'ready'" style="margin:14px 0 0" @change="seekReplay" />
+            <el-slider :model-value="replaySliderT" :max="replayDuration" :step="0.1" :show-tooltip="false"
+              :disabled="replayInfo.state === 'ready'" style="margin:14px 0 0" @input="onReplayDrag" @change="onReplaySeek" />
             <div class="status-line" style="margin-top:6px">
               <span>回放进度 {{ replayT.toFixed(1) }}s / {{ Math.round(replayDuration) }}s</span>
               <span>倍速 {{ speed }}x</span>
@@ -567,6 +567,18 @@ const replayBtnText = computed(() => ({
 function toggleReplay() { dispatch(replayPlaying.value ? 'pause' : 'play', {}) }
 function stopReplay() { dispatch('stop', {}) }
 function seekReplay(v) { dispatch('seek', { t: v }) }
+
+// 拖拽期间进度流（每 100ms 刷新 replayT）会覆盖滑块位置导致“一拖就弹回”；
+// 记录拖拽状态：拖动中滑块跟随手，松手才 seek 跳转
+const replayDragging = ref(false)
+const replayDragT = ref(0)
+const replaySliderT = computed(() => (replayDragging.value ? replayDragT.value : replayT.value))
+function onReplayDrag(v) { replayDragging.value = true; replayDragT.value = v }
+function onReplaySeek(v) {
+  replayDragging.value = false
+  replayDragT.value = v
+  seekReplay(v)
+}
 
 // 本场景预置真值异常所在的分区（提示文案用）
 const truthZonesText = computed(() => {
